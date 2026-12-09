@@ -8,8 +8,22 @@ import pino from "pino";
 import fs from "fs";
 import http from "http";
 
+// ഘട്ടം 1-ൽ ലഭിച്ച Google Apps Script Web App URL ഇവിടെ പേസ്റ്റ് ചെയ്യുക
+const GOOGLE_SHEET_URL = "https://script.google.com/macros/s/AKfycbyqcGIFiCpiHXeMMnGgJWEDLXBBPyC2DGCkA4VUfx6wpeO4zTyqapwJmLvfMEiFlmOtIg/exec";
+
+// 2.2 സെക്കൻഡ് ടൈപ്പിംഗ് ഇടവേളയ്ക്ക് ശേഷം മറുപടി അയക്കാൻ
+const REPLY_DELAY_MS = 2200;
+
+// അപേക്ഷകർക്ക് വായിക്കാനും ടൈപ്പ് ചെയ്യാനും 24 മണിക്കൂർ വരെ സമയം നൽകുന്നു
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+
+// അപേക്ഷകൾ മറ്റൊരു വാട്സ്ആപ്പ് നമ്പറിലേക്ക് കൂടി അയക്കണമെങ്കിൽ ഇവിടെ നൽകുക (ഉദാ: "916235609730")
+const EXTRA_ADMIN_NUMBER = "";
+
 let latestQR = "";
 let isConnected = false;
+let botOwnJid = "";
+const userQueues = new Map();
 
 const PORT = process.env.PORT || 3000;
 http
@@ -64,7 +78,6 @@ http
 
 const SESSIONS_FILE = "./sessions.json";
 const APPLICATIONS_CSV = "./applications.csv";
-const SESSION_TTL_MS = 30 * 60 * 1000;
 
 const QUESTIONS = [
   "1️⃣ നിങ്ങളുടെ *പൂർണ്ണമായ പേര്* (Full Name) ടൈപ്പ് ചെയ്യുക:",
@@ -253,6 +266,77 @@ function saveApplicationToCSV(sender, data) {
   }
 }
 
+async function saveApplicationToGoogleSheet(sender, d) {
+  const sheetUrl = process.env.GOOGLE_SHEET_URL || GOOGLE_SHEET_URL;
+  if (!sheetUrl || !sheetUrl.startsWith("https://script.google.com/")) {
+    return;
+  }
+
+  const submittedTime = new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });
+  const senderNumber = sender.replace("@s.whatsapp.net", "").replace("@lid", "");
+
+  try {
+    const response = await fetch(sheetUrl, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({
+        date: submittedTime,
+        whatsappId: senderNumber,
+        name: d.name,
+        age: d.age,
+        place: d.place,
+        panchayat: d.panchayat,
+        district: d.district,
+        qualification: d.qualification,
+        experience: d.experience,
+        twoWheeler: d.twoWheeler,
+        mobile: d.mobile,
+        willingness: d.willingness
+      }),
+      redirect: "follow"
+    });
+    console.log("Google Sheet Status:", response.status);
+  } catch (e) {
+    console.error("Google Sheet Save Error:", e.message);
+  }
+}
+
+async function forwardApplicationToAdmin(sock, sender, d) {
+  const submittedTime = new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });
+  const senderNumber = sender.replace("@s.whatsapp.net", "").replace("@lid", "");
+
+  const adminReport = `📥 *പുതിയ കോർഡിനേറ്റർ അപേക്ഷ ലഭിച്ചു!*
+━━━━━━━━━━━━━━━━━━━━
+🕒 *സമയം:* ${submittedTime}
+💬 *വാട്സ്ആപ്പ് ID:* +${senderNumber}
+
+👤 *പേര്:* ${d.name}
+🎂 *വയസ്സ്:* ${d.age}
+📍 *സ്ഥലം:* ${d.place}
+🏛️ *പഞ്ചായത്ത്/മുനിസിപ്പാലിറ്റി:* ${d.panchayat}
+🗺️ *ജില്ല:* ${d.district}
+🎓 *യോഗ്യത:* ${d.qualification}
+💼 *മുൻപരിചയം:* ${d.experience}
+🛵 *ടു വീലർ:* ${d.twoWheeler}
+📱 *മൊബൈൽ:* ${d.mobile}
+🤝 *ഫീൽഡ് സന്ദർശന സന്നദ്ധത:* ${d.willingness}
+━━━━━━━━━━━━━━━━━━━━`;
+
+  try {
+    if (botOwnJid) {
+      await sock.sendMessage(botOwnJid, { text: adminReport });
+    }
+    if (EXTRA_ADMIN_NUMBER && EXTRA_ADMIN_NUMBER.trim()) {
+      const cleanAdmin = EXTRA_ADMIN_NUMBER.replace(/[^0-9]/g, "") + "@s.whatsapp.net";
+      if (cleanAdmin !== botOwnJid) {
+        await sock.sendMessage(cleanAdmin, { text: adminReport });
+      }
+    }
+  } catch (e) {
+    console.error("Admin Forward Error:", e.message);
+  }
+}
+
 function normalizeMessage(str) {
   return String(str || "")
     .replace(/[\u200B-\u200F\u202A-\u202E\uFEFF]/g, "")
@@ -264,20 +348,32 @@ async function sendReply(sock, jid, text) {
   try {
     await sock.presenceSubscribe(jid);
     await sock.sendPresenceUpdate("composing", jid);
-    await new Promise((r) => setTimeout(r, 1500));
+    await new Promise((r) => setTimeout(r, REPLY_DELAY_MS));
     await sock.sendPresenceUpdate("paused", jid);
-  } catch (e) {}
+  } catch (e) {
+    await new Promise((r) => setTimeout(r, REPLY_DELAY_MS));
+  }
   await sock.sendMessage(jid, { text });
 }
 
 async function handleIncomingText(sock, sender, rawText) {
+  const session = getSession(sender);
   const message = normalizeMessage(rawText);
-  if (!message) return;
+
+  if (!message) {
+    if (session && session.stage === "applying") {
+      await sendReply(
+        sock,
+        sender,
+        `⚠️ ദയവായി നിങ്ങളുടെ മറുപടി *ടൈപ്പ് ചെയ്ത്* അയക്കുക:\n\n${QUESTIONS[session.step]}\n\n_(പ്രധാന മെനുവിലേക്ക് മടങ്ങാൻ *0* അയക്കുക)_`
+      );
+    }
+    return;
+  }
 
   const lowerMsg = message.toLowerCase();
-  const session = getSession(sender);
 
-  if (["hi", "hello", "start", "menu", "0", "ഹായ്"].includes(lowerMsg)) {
+  if (["0", "menu", "cancel", "stop", "റദ്ദാക്കുക"].includes(lowerMsg)) {
     saveSession(sender, { stage: "main" });
     await sendReply(sock, sender, MAIN_MENU);
     return;
@@ -318,6 +414,16 @@ async function handleIncomingText(sock, sender, rawText) {
 🏠 പ്രധാന മെനുവിലേക്ക് മടങ്ങാൻ *0* അയക്കുക.`;
 
     await sendReply(sock, sender, successMsg);
+    await Promise.all([
+      forwardApplicationToAdmin(sock, sender, d),
+      saveApplicationToGoogleSheet(sender, d)
+    ]);
+    return;
+  }
+
+  if (["hi", "hello", "start", "ഹായ്"].includes(lowerMsg)) {
+    saveSession(sender, { stage: "main" });
+    await sendReply(sock, sender, MAIN_MENU);
     return;
   }
 
@@ -363,6 +469,14 @@ ${QUESTIONS[0]}`;
   await sendReply(sock, sender, MAIN_MENU);
 }
 
+function enqueueMessage(sock, jid, text) {
+  const prev = userQueues.get(jid) || Promise.resolve();
+  const next = prev
+    .then(() => handleIncomingText(sock, jid, text))
+    .catch((err) => console.error("Queue Error:", err.message));
+  userQueues.set(jid, next);
+}
+
 async function startBot() {
   const { state, saveCreds } = await useMultiFileAuthState("./auth_info");
 
@@ -404,6 +518,9 @@ async function startBot() {
     } else if (connection === "open") {
       latestQR = "";
       isConnected = true;
+      if (sock.user && sock.user.id) {
+        botOwnJid = sock.user.id.split(":")[0] + "@s.whatsapp.net";
+      }
       console.log("✅ Disha Women's Foundation WhatsApp Bot വിജയകരമായി കണക്ട് ആയി!");
     }
   });
@@ -435,9 +552,7 @@ async function startBot() {
           m.listResponseMessage?.singleSelectReply?.selectedRowId ||
           "";
 
-        if (text) {
-          await handleIncomingText(sock, jid, text);
-        }
+        enqueueMessage(sock, jid, text);
       } catch (err) {
         console.error("Message Error:", err.message);
       }
