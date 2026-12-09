@@ -3,19 +3,63 @@ import makeWASocket, {
   DisconnectReason,
   fetchLatestBaileysVersion
 } from "@whiskeysockets/baileys";
-import qrcode from "qrcode-terminal";
+import QRCode from "qrcode";
 import pino from "pino";
 import fs from "fs";
 import http from "http";
 
+let latestQR = "";
+let isConnected = false;
+
 const PORT = process.env.PORT || 3000;
 http
-  .createServer((req, res) => {
-    res.writeHead(200, { "Content-Type": "text/plain" });
-    res.end("Disha Women's Foundation Bot is Running\n");
+  .createServer(async (req, res) => {
+    if (isConnected) {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`
+        <html>
+          <body style="font-family:sans-serif;text-align:center;padding:50px;background:#f0fdf4;">
+            <h2 style="color:#16a34a;">✅ Disha Women's Foundation WhatsApp Bot കണക്ട് ആയി!</h2>
+            <p>ബോട്ട് 24 മണിക്കൂറും സജീവമായി പ്രവർത്തിക്കുന്നുണ്ട്. ഇനി ഈ ടാബ് ക്ലോസ് ചെയ്യാം.</p>
+          </body>
+        </html>
+      `);
+      return;
+    }
+
+    if (latestQR) {
+      try {
+        const qrImage = await QRCode.toDataURL(latestQR, { width: 320, margin: 2 });
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(`
+          <html>
+            <head><meta http-equiv="refresh" content="10"></head>
+            <body style="font-family:sans-serif;text-align:center;padding:40px;background:#f8fafc;">
+              <h2>📱 വാട്സ്ആപ്പ് കണക്ട് ചെയ്യുക</h2>
+              <p>ഫോണിലെ <b>WhatsApp Business &gt; Linked Devices &gt; Link a Device</b> വഴി താഴെ കാണുന്ന QR കോഡ് സ്കാൻ ചെയ്യുക:</p>
+              <div style="background:#fff;display:inline-block;padding:20px;border-radius:12px;box-shadow:0 4px 12px rgba(0,0,0,0.1);">
+                <img src="${qrImage}" alt="WhatsApp QR Code" />
+              </div>
+              <p style="color:#64748b;font-size:13px;margin-top:15px;">(ഈ പേജ് ഓരോ 10 സെക്കൻഡിലും തനിയെ പുതുക്കപ്പെടും)</p>
+            </body>
+          </html>
+        `);
+        return;
+      } catch (e) {}
+    }
+
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end(`
+      <html>
+        <head><meta http-equiv="refresh" content="5"></head>
+        <body style="font-family:sans-serif;text-align:center;padding:50px;">
+          <h3>⏳ QR കോഡ് തയ്യാറാകുന്നു... 5 സെക്കൻഡ് കാത്തിരിക്കുക.</h3>
+        </body>
+      </html>
+    `);
   })
   .listen(PORT, () => {
-    console.log(`Health check server listening on port ${PORT}`);
+    console.log(`Server listening on port ${PORT}`);
   });
 
 const SESSIONS_FILE = "./sessions.json";
@@ -341,20 +385,25 @@ async function startBot() {
     const { connection, lastDisconnect, qr } = update;
 
     if (qr) {
-      console.log("\n📱 താഴെ കാണുന്ന QR കോഡ് നിങ്ങളുടെ WhatsApp Business > Linked Devices വഴി സ്കാൻ ചെയ്യുക:\n");
-      qrcode.generate(qr, { small: true });
+      latestQR = qr;
+      isConnected = false;
+      console.log("📱 പുതിയ QR കോഡ് തയ്യാറായി! ബ്രൗസറിൽ നിങ്ങളുടെ Render ലിങ്ക് തുറന്ന് സ്കാൻ ചെയ്യുക.");
     }
 
     if (connection === "close") {
+      isConnected = false;
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
       console.log("Connection closed. Reconnecting:", shouldReconnect);
       if (shouldReconnect) {
         setTimeout(startBot, 3000);
       } else {
+        latestQR = "";
         console.log("Logged out! Render-ൽ Manual Deploy > Clear build cache & deploy നൽകുക.");
       }
     } else if (connection === "open") {
+      latestQR = "";
+      isConnected = true;
       console.log("✅ Disha Women's Foundation WhatsApp Bot വിജയകരമായി കണക്ട് ആയി!");
     }
   });
